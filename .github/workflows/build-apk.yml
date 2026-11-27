@@ -241,3 +241,5 @@ jobs:
             out/SHA256SUMS.txt
           generate_release_notes: false
           fail_on_unmatched_files: true
+
+# touch: force workflow re-index
