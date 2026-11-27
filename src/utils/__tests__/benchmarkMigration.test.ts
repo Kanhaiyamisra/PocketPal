@@ -3,6 +3,7 @@ import {
   migrateBenchmarkResults,
 } from '../benchmarkMigration';
 import {BenchmarkResult, CacheType} from '../types';
+import {CURRENT_CONTEXT_INIT_PARAMS_VERSION} from '../contextInitParamsVersions';
 
 const N_CONTEXT = 2048;
 
@@ -125,7 +126,9 @@ describe('benchmarkMigration', () => {
       const migratedResult = migrateBenchmarkResult(originalResult);
 
       expect(originalResult).toEqual(originalCopy);
-      expect(migratedResult.initSettings?.version).toBe('2.3');
+      expect(migratedResult.initSettings?.version).toBe(
+        CURRENT_CONTEXT_INIT_PARAMS_VERSION,
+      );
     });
 
     it('should not migrate if already at current version', () => {
@@ -143,7 +146,7 @@ describe('benchmarkMigration', () => {
         modelName: 'Test Model',
         uuid: 'test-uuid',
         initSettings: {
-          version: '2.3',
+          version: CURRENT_CONTEXT_INIT_PARAMS_VERSION,
           n_ctx: N_CONTEXT,
           n_batch: 512,
           n_ubatch: 256,
@@ -198,7 +201,9 @@ describe('benchmarkMigration', () => {
 
       expect(migratedResult.initSettings?.n_ctx).toBe(N_CONTEXT);
       expect(migratedResult.initSettings).not.toHaveProperty('n_context');
-      expect(migratedResult.initSettings?.version).toBe('2.3');
+      expect(migratedResult.initSettings?.version).toBe(
+        CURRENT_CONTEXT_INIT_PARAMS_VERSION,
+      );
     });
   });
 
@@ -296,7 +301,9 @@ describe('benchmarkMigration', () => {
 
       expect(migratedResult.initSettings?.n_ctx).toBe(N_CONTEXT);
       expect(migratedResult.initSettings).not.toHaveProperty('n_context');
-      expect(migratedResult.initSettings?.version).toBe('2.3');
+      expect(migratedResult.initSettings?.version).toBe(
+        CURRENT_CONTEXT_INIT_PARAMS_VERSION,
+      );
     });
   });
 });
