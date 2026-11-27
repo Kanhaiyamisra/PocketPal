@@ -167,7 +167,7 @@ describe('contextInitParamsVersions', () => {
 
       const migrated = migrateContextInitParams(v20Params);
 
-      expect(migrated.version).toBe('2.3');
+      expect(migrated.version).toBe(CURRENT_CONTEXT_INIT_PARAMS_VERSION);
       expect(migrated.image_max_tokens).toBe(512);
       expect(migrated.no_extra_bufts).toBe(false);
     });
@@ -191,7 +191,7 @@ describe('contextInitParamsVersions', () => {
 
       const migrated = migrateContextInitParams(v20ParamsWithTokens);
 
-      expect(migrated.version).toBe('2.3');
+      expect(migrated.version).toBe(CURRENT_CONTEXT_INIT_PARAMS_VERSION);
       expect(migrated.image_max_tokens).toBe(1024); // Should preserve custom value
     });
 
@@ -215,7 +215,7 @@ describe('contextInitParamsVersions', () => {
 
       const migrated = migrateContextInitParams(v22Params);
 
-      expect(migrated.version).toBe('2.3');
+      expect(migrated.version).toBe(CURRENT_CONTEXT_INIT_PARAMS_VERSION);
       // Feature OFF for upgraded records; no spec_draft_* forwarded.
       expect(migrated.speculativeEnabled).toBe(false);
       expect(migrated.spec_draft_n_max).toBeUndefined();
@@ -250,7 +250,7 @@ describe('contextInitParamsVersions', () => {
 
       const migrated = migrateContextInitParams(v22ParamsSpeculative);
 
-      expect(migrated.version).toBe('2.3');
+      expect(migrated.version).toBe(CURRENT_CONTEXT_INIT_PARAMS_VERSION);
       expect(migrated.speculativeEnabled).toBe(true);
     });
   });
@@ -297,9 +297,9 @@ describe('contextInitParamsVersions', () => {
       expect(defaultSettings.n_ubatch).toBe(512);
       expect(defaultSettings.n_threads).toBe(4);
       expect(defaultSettings.flash_attn_type).toBe('auto');
-      expect(defaultSettings.cache_type_k).toBe('f16');
-      expect(defaultSettings.cache_type_v).toBe('f16');
-      expect(defaultSettings.n_gpu_layers).toBe(99);
+      expect(defaultSettings.cache_type_k).toBe('q8_0');
+      expect(defaultSettings.cache_type_v).toBe('q8_0');
+      expect(defaultSettings.n_gpu_layers).toBe(0);
       expect(defaultSettings.use_mlock).toBe(false);
       expect(defaultSettings.use_mmap).toBe('true'); // Default for non-Android platforms
     });

@@ -1,0 +1,243 @@
+name: build-apk
+
+# Signed sideload APK for a self-hosted PocketPal.
+#
+# Plus (hands-free voice, Whisper STT, TTS, local API server) is not gated in
+# builds from source: src/services/plus/gate.ts treats __PLUS_STORE_GATE__ ===
+# false as unlocked, and babel.config.js only sets it true when PLUS_STORE_GATE
+# is literally "true". Upstream builds its own GitHub-release APK the same way
+# (release.yml: PLUS_STORE_GATE=false ... build_android_apk). This workflow uses
+# that supported configuration; it does not patch the gate or forge a receipt.
+
+on:
+  workflow_dispatch:
+    inputs:
+      abi:
+        description: "Target ABI. The Poco M6 Plus 5G is arm64-v8a only."
+        type: choice
+        options:
+          - arm64-v8a
+          - arm64-v8a+x86_64
+        default: arm64-v8a
+      llama:
+        description: "llama.cpp backend. from-source matches upstream's release path."
+        type: choice
+        options:
+          - from-source
+          - prebuilt
+        default: from-source
+      publish_release:
+        description: "Attach the APK to a GitHub Release"
+        type: boolean
+        default: true
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-apk-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    env:
+      ABI: ${{ inputs.abi || 'arm64-v8a' }}
+      LLAMA: ${{ inputs.llama || 'from-source' }}
+      # The whole point: no store gate.
+      PLUS_STORE_GATE: "false"
+      # From-source builds ignore llama.rn's downloaded jniLibs; prebuilt builds
+      # need that download, so the skip flag is only set for from-source.
+      RNLLAMA_SKIP_POSTINSTALL: ${{ (inputs.llama || 'from-source') == 'from-source' && '1' || '' }}
+      ORG_GRADLE_PROJECT_rnllamaBuildFromSource: ${{ (inputs.llama || 'from-source') == 'from-source' && 'true' || '' }}
+      GRADLE_JVMARGS: "-Xmx4096m -XX:MaxMetaspaceSize=1024m"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # Must precede setup-java/setup-node: /opt/hostedtoolcache is where those
+      # install, and a from-source build needs room for the NDK + SDK.
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /opt/ghc /opt/hostedtoolcache
+          df -h /
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: ".nvmrc"
+          cache: yarn
+
+      - name: Install dependencies
+        run: yarn install --network-timeout 600000
+
+      - name: Restore enriched-markdown native assets
+        run: INIT_CWD="$GITHUB_WORKSPACE" node node_modules/react-native-enriched-markdown/postinstall.mjs
+
+      - name: Derive the rnllama variant allowlist
+        if: env.LLAMA == 'from-source'
+        run: |
+          set -euo pipefail
+          VARIANTS=$(node scripts/verify-android-payload.js --print-variants)
+          echo "Declared allowlist: $VARIANTS"
+          echo "ORG_GRADLE_PROJECT_rnllamaVariants=$VARIANTS" >> "$GITHUB_ENV"
+
+      - name: Set up the Hexagon SDK
+        if: env.LLAMA == 'from-source'
+        uses: ./.github/actions/setup-hexagon-sdk
+
+      # Firebase is only used for App Check on feedback/benchmark submission,
+      # which src/api/feedback.ts already treats as unavailable on unofficial
+      # installs. The google-services Gradle plugin still requires the file, so
+      # fall back to a syntactically valid stub when no real project is given.
+      - name: Provide google-services.json
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          set -euo pipefail
+          out=android/app/google-services.json
+          if [ -n "${GOOGLE_SERVICES_JSON:-}" ]; then
+            printf '%s' "$GOOGLE_SERVICES_JSON" > "$out"
+            echo "Using GOOGLE_SERVICES_JSON secret."
+          else
+            cat > "$out" <<'JSON'
+          {
+            "project_info": {
+              "project_number": "000000000000",
+              "project_id": "pocketpal-sideload",
+              "storage_bucket": "pocketpal-sideload.appspot.com"
+            },
+            "client": [
+              {
+                "client_info": {
+                  "mobilesdk_app_id": "1:000000000000:android:0000000000000000000000",
+                  "android_client_info": {"package_name": "com.pocketpalai"}
+                },
+                "oauth_client": [],
+                "api_key": [{"current_key": "AIzaSyA0000000000000000000000000000000"}],
+                "services": {"appinvite_service": {"other_platform_oauth_client": []}}
+              }
+            ],
+            "configuration_version": "1"
+          }
+          JSON
+            echo "::warning::No GOOGLE_SERVICES_JSON secret. Using a stub; App Check backed features (feedback, benchmark upload) report the unofficial-install error."
+          fi
+          jq -e . "$out" > /dev/null
+
+      # A stable keystore is what lets a new APK update an installed one.
+      - name: Provide release keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          store=android/app/pocketpal-release-key.keystore
+          if [ -n "${KEYSTORE_B64:-}" ]; then
+            printf '%s' "$KEYSTORE_B64" | base64 --decode > "$store"
+            pass="$KEYSTORE_PASSWORD"
+            alias_name="$KEY_ALIAS"
+            echo "Using keystore from secrets."
+          else
+            pass="pocketpal-sideload-$(openssl rand -hex 12)"
+            alias_name="pocketpal_key_alias"
+            keytool -genkeypair -v \
+              -keystore "$store" \
+              -alias "$alias_name" \
+              -keyalg RSA -keysize 4096 -validity 10000 \
+              -storepass "$pass" -keypass "$pass" \
+              -dname "CN=PocketPal Sideload, OU=Self-build, O=PocketPal, C=IN"
+            echo "::warning::No keystore secret. Generated a throwaway key: updating an installed APK will need an uninstall first."
+          fi
+          keytool -list -keystore "$store" -storepass "$pass" -alias "$alias_name" > /dev/null
+          echo "::add-mask::$pass"
+          {
+            echo "SIGNING_STORE_FILE=$PWD/$store"
+            echo "SIGNING_STORE_PASSWORD=$pass"
+            echo "SIGNING_KEY_ALIAS=$alias_name"
+            echo "SIGNING_KEY_PASSWORD=$pass"
+          } >> "$GITHUB_ENV"
+
+      - name: Build prodRelease APK
+        run: |
+          set -euo pipefail
+          echo "org.gradle.jvmargs=$GRADLE_JVMARGS" >> android/gradle.properties
+          cd android
+          ./gradlew --no-daemon assembleProdRelease \
+            -PreactNativeArchitectures="$ABI" \
+            -Pandroid.injected.signing.store.file="$SIGNING_STORE_FILE" \
+            -Pandroid.injected.signing.store.password="$SIGNING_STORE_PASSWORD" \
+            -Pandroid.injected.signing.key.alias="$SIGNING_KEY_ALIAS" \
+            -Pandroid.injected.signing.key.password="$SIGNING_KEY_PASSWORD" \
+            2>&1 | tee "$GITHUB_WORKSPACE/android-build.log"
+
+      - name: Verify the Plus store gate is off
+        run: |
+          set -euo pipefail
+          APK=android/app/build/outputs/apk/prod/release/app-prod-release.apk
+          test -f "$APK"
+          scripts/verify-plus-gate.sh "$APK" --ungated
+          echo "OK: Plus features are compiled in (no store gate)."
+
+      - name: Verify the APK signature and ABI
+        run: |
+          set -euo pipefail
+          APK=android/app/build/outputs/apk/prod/release/app-prod-release.apk
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$BT/apksigner" verify --verbose "$APK"
+          "$BT/aapt2" dump badging "$APK" | grep -E "^(package|sdkVersion|targetSdkVersion|native-code)"
+
+      - name: Collect artifact
+        run: |
+          set -euo pipefail
+          APK=android/app/build/outputs/apk/prod/release/app-prod-release.apk
+          mkdir -p out
+          cp "$APK" "out/pocketpal-${GITHUB_SHA::7}.apk"
+          cd out
+          sha256sum ./*.apk > SHA256SUMS.txt
+          ls -lh
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pocketpal-signed-apk
+          path: |
+            out/*.apk
+            out/SHA256SUMS.txt
+          retention-days: 30
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-build-log
+          path: android-build.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Publish GitHub Release
+        if: github.event_name == 'push' || inputs.publish_release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event_name == 'push' && github.ref_name || format('apk-{0}', github.run_number) }}
+          name: PocketPal sideload ${{ github.sha }}
+          files: |
+            out/*.apk
+            out/SHA256SUMS.txt
+          generate_release_notes: false
+          fail_on_unmatched_files: true

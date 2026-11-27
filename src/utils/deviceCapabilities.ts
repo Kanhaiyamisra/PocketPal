@@ -186,13 +186,24 @@ export async function getCpuCoreCount(): Promise<number> {
 }
 
 /**
+ * Threads to use for inference on a big.LITTLE Android SoC.
+ *
+ * Four is the ceiling on purpose. On an 8-core part like the Snapdragon 4
+ * Gen 2 AE in the Poco M6 Plus 5G (2x Cortex-A78 + 6x Cortex-A55), llama.cpp
+ * decode is memory-bandwidth bound: the two big cores plus two little ones
+ * keep the pipeline full, while scheduling onto all six A55s adds contention
+ * and heat without adding tokens/s. Devices with 4 or fewer cores keep using
+ * all of them.
+ */
+export const MAX_RECOMMENDED_THREADS = 4;
+
+/**
  * Get recommended thread count based on CPU cores
- * Uses 80% of cores for devices with more than 4 cores, otherwise uses all cores
  * @returns Promise<number> Recommended thread count
  */
 export async function getRecommendedThreadCount(): Promise<number> {
   const cores = await getCpuCoreCount();
-  return cores <= 4 ? cores : Math.floor(cores * 0.8);
+  return Math.min(cores, MAX_RECOMMENDED_THREADS);
 }
 
 /**

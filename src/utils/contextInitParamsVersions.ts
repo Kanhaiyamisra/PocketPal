@@ -7,7 +7,7 @@ import {ContextParams} from 'llama.rn';
 import {ContextInitParams, LegacyContextInitParams} from './types';
 import {Platform} from 'react-native';
 
-export const CURRENT_CONTEXT_INIT_PARAMS_VERSION = '2.3';
+export const CURRENT_CONTEXT_INIT_PARAMS_VERSION = '2.4';
 
 export const createContextInitParams = (
   initParams: Omit<ContextParams, 'model'>,
@@ -21,11 +21,12 @@ export const createContextInitParams = (
       ? 'true'
       : params.use_mmap === false
         ? 'false'
-        : (params.use_mmap ?? (Platform.OS === 'android' ? 'false' : 'true'));
+        : (params.use_mmap ?? 'true');
 
-  // Handle flash_attn_type (new) vs flash_attn (old)
-  const flash_attn_type =
-    (params as any).flash_attn_type ?? (Platform.OS === 'ios' ? 'auto' : 'off');
+  // Handle flash_attn_type (new) vs flash_attn (old).
+  // 'auto' lets llama.cpp enable flash attention wherever the model supports
+  // it, instead of hard-failing on architectures that do not.
+  const flash_attn_type = (params as any).flash_attn_type ?? 'auto';
 
   return {
     ...params,
@@ -36,9 +37,9 @@ export const createContextInitParams = (
     n_batch: params.n_batch ?? 512,
     n_ubatch: params.n_ubatch ?? 512,
     n_threads: params.n_threads ?? 4,
-    cache_type_k: params.cache_type_k ?? 'f16',
-    cache_type_v: params.cache_type_v ?? 'f16',
-    n_gpu_layers: params.n_gpu_layers ?? 99, // Changed default from 0 to 99
+    cache_type_k: params.cache_type_k ?? 'q8_0',
+    cache_type_v: params.cache_type_v ?? 'q8_0',
+    n_gpu_layers: params.n_gpu_layers ?? 0,
     use_mlock: params.use_mlock ?? false,
 
     // New parameters (v2.0+)
@@ -189,6 +190,17 @@ export function migrateContextInitParams(
     migratedParams.version = '2.3';
   }
 
+  // Migration from 2.3 to 2.4: no value changes, on purpose.
+  //
+  // 2.4 retunes the *defaults* for big.LITTLE Android SoCs (q8_0 KV cache,
+  // flash attention where supported, mmap on, CPU-first). These are defaults,
+  // not corrections: an install with persisted params keeps what the user
+  // chose. Only fresh installs pick up the new values, through
+  // createDefaultContextInitParams().
+  if (migratedParams.version === '2.3') {
+    migratedParams.version = '2.4';
+  }
+
   // Ensure the final version is set correctly
   migratedParams.version = CURRENT_CONTEXT_INIT_PARAMS_VERSION;
 
@@ -221,15 +233,15 @@ export function createDefaultContextInitParams(): ContextInitParams {
     n_batch: 512,
     n_ubatch: 512,
     n_threads: 4,
-    cache_type_k: 'f16',
-    cache_type_v: 'f16',
-    n_gpu_layers: 99, // All layers
+    cache_type_k: 'q8_0',
+    cache_type_v: 'q8_0',
+    n_gpu_layers: 0,
     use_mlock: false,
-    use_mmap: Platform.OS === 'android' ? 'false' : 'true',
+    use_mmap: 'true',
 
     // New v2.0 parameters
     devices: undefined, // Auto-select
-    flash_attn_type: Platform.OS === 'ios' ? 'auto' : 'off',
+    flash_attn_type: 'auto',
     kv_unified: true, // CRITICAL: saves ~7GB memory
     n_parallel: 1, // App only uses blocking completion()
 
@@ -237,7 +249,7 @@ export function createDefaultContextInitParams(): ContextInitParams {
     image_max_tokens: 512, // Device-appropriate default
 
     // v2.2 parameters
-    no_extra_bufts: false, // Repack ON: mmap OFF + repack ON is optimal on Android
+    no_extra_bufts: false,
 
     speculativeEnabled: false,
   };
